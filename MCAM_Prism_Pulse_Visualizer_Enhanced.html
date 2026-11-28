@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#05020e">
+<title>MCAM — Prism Pulse</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#03020b;color:#fff;font-family:Arial,Helvetica,sans-serif}
+body{touch-action:manipulation}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.brand{position:fixed;z-index:4;top:clamp(12px,3vh,28px);left:0;width:100%;text-align:center;font-size:clamp(25px,5vw,48px);font-weight:900;letter-spacing:.24em;padding-left:.24em;color:#fff;text-shadow:0 0 10px #a45cff,0 0 26px #00dfff,0 0 48px #9c35ff;pointer-events:none;transition:opacity .8s}
+.ui{position:fixed;z-index:3;left:0;right:0;bottom:clamp(18px,5vh,42px);display:flex;flex-direction:column;align-items:center;gap:12px;padding:14px;text-align:center;transition:opacity .7s,transform .7s}
+.sub{font-size:11px;letter-spacing:.28em;color:#d8caff;text-shadow:0 0 12px #8c43ff}
+.controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+button,.filelabel{border:1px solid #a878ff;background:rgba(18,8,38,.88);color:white;padding:12px 19px;border-radius:30px;font-weight:700;font-size:13px;letter-spacing:.04em;box-shadow:0 0 18px #7d36ff55;cursor:pointer;backdrop-filter:blur(8px)}
+button:disabled{opacity:.4;cursor:default}
+input{display:none}
+#track{font-size:12px;color:#e2dafa;max-width:80vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hint{font-size:11px;color:#aaa0c5;max-width:340px;line-height:1.45}
+body.playing .ui{opacity:0;transform:translateY(12px);pointer-events:none}
+body.controls-visible.playing .ui{opacity:1;transform:none;pointer-events:auto}
+body.playing .brand{opacity:1}
+@media (orientation:landscape){
+ .brand{top:12px;font-size:clamp(20px,4vw,36px)}
+ .ui{bottom:10px;gap:7px;padding:8px}
+ button,.filelabel{padding:9px 15px}
+}
+</style>
+</head>
+<body>
+<canvas id="viz"></canvas>
+<div class="brand">MCAM</div>
+<div class="ui" id="ui">
+  <div class="sub">PRISM PULSE • AUDIO VISUALISER</div>
+  <div class="controls">
+    <label class="filelabel" for="file">CHOOSE A TRACK</label>
+    <input id="file" type="file" accept="audio/*">
+    <button id="play" disabled>PLAY</button>
+    <button id="pause" disabled>PAUSE</button>
+  </div>
+  <div id="track">No track loaded</div>
+  <div id="hint">Choose an MP3 or WAV. Press play for the full cosmic visualiser. Tap the screen during playback to show controls.</div>
+</div>
+<audio id="audio" crossorigin="anonymous"></audio>
+<script>
+const canvas=document.getElementById('viz'),ctx=canvas.getContext('2d');
+const file=document.getElementById('file'),audio=document.getElementById('audio');
+const play=document.getElementById('play'),pause=document.getElementById('pause');
+const track=document.getElementById('track');
+let ac,analyser,source,data,objectUrl,playing=false,showTimer;
+let W=0,H=0,DPR=1;
+const TAU=Math.PI*2;
+function resize(){
+ DPR=Math.min(window.devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;
+ canvas.width=Math.floor(W*DPR);canvas.height=Math.floor(H*DPR);
+ ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize',resize);resize();
+
+file.addEventListener('change',()=>{
+ const f=file.files[0];if(!f)return;
+ if(objectUrl)URL.revokeObjectURL(objectUrl);
+ objectUrl=URL.createObjectURL(f);audio.src=objectUrl;
+ track.textContent=f.name;play.disabled=false;pause.disabled=false;
+});
+async function setup(){
+ if(!ac){
+  ac=new (window.AudioContext||window.webkitAudioContext)();
+  analyser=ac.createAnalyser();analyser.fftSize=2048;analyser.smoothingTimeConstant=.78;
+  source=ac.createMediaElementSource(audio);source.connect(analyser);analyser.connect(ac.destination);
+  data=new Uint8Array(analyser.frequencyBinCount);
+ }
+ if(ac.state==='suspended')await ac.resume();
+}
+play.addEventListener('click',async()=>{
+ await setup();await audio.play();playing=true;document.body.classList.add('playing');document.body.classList.remove('controls-visible');
+});
+pause.addEventListener('click',()=>{audio.pause();playing=false;document.body.classList.remove('playing','controls-visible');});
+audio.addEventListener('ended',()=>{playing=false;document.body.classList.remove('playing','controls-visible');});
+function revealControls(){
+ if(!playing)return;
+ document.body.classList.add('controls-visible');
+ clearTimeout(showTimer);
+ showTimer=setTimeout(()=>document.body.classList.remove('controls-visible'),3500);
+}
+addEventListener('pointerdown',e=>{
+ if(playing && !e.target.closest('button,label')) revealControls();
+});
+
+function level(a,b){
+ if(!data)return 0;
+ let sum=0,n=0;
+ for(let i=a;i<Math.min(b,data.length);i++){sum+=data[i];n++}
+ return n?sum/(n*255):0;
+}
+function glowStroke(path,colour,width,blur,alpha=1){
+ ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=colour;ctx.lineWidth=width;ctx.shadowColor=colour;ctx.shadowBlur=blur;ctx.stroke(path);ctx.restore();
+}
+function drawNebula(t,bass,mid,treble,cx,cy,scale){
+ ctx.save();ctx.globalCompositeOperation='screen';
+ for(let arm=0;arm<5;arm++){
+  const p=new Path2D();
+  for(let j=0;j<=100;j++){
+   const q=j/100,angle=q*TAU*1.65+t*.00012*(arm%2?1:-1)+arm*TAU/5;
+   const radius=scale*(.10+q*.86)*(1+.08*Math.sin(q*18+t*.001+arm)+bass*.09);
+   const x=cx+Math.cos(angle)*radius*1.25;
+   const y=cy+Math.sin(angle)*radius*.72;
+   if(j===0)p.moveTo(x,y);else p.lineTo(x,y);
+  }
+  const hue=(195+arm*43+t*.012+mid*50)%360;
+  glowStroke(p,`hsla(${hue},100%,65%,.55)`,1.1+treble*1.5,12+treble*16,.5);
+ }
+ ctx.restore();
+}
+function drawFractalWeb(t,energy,cx,cy,scale){
+ ctx.save();ctx.translate(cx,cy);ctx.globalCompositeOperation='screen';
+ const branches=12;
+ for(let b=0;b<branches;b++){
+  const root=b*TAU/branches+t*.00009;
+  for(let depth=0;depth<3;depth++){
+   const p=new Path2D();
+   const start=scale*(.22+depth*.16),end=scale*(.65+depth*.12);
+   for(let k=0;k<=42;k++){
+    const q=k/42,ang=root+q*(1.8+depth*.28)+.10*Math.sin(q*12+t*.0007+b);
+    const r=start+(end-start)*q;
+    const x=Math.cos(ang)*r,y=Math.sin(ang)*r*.68;
+    if(k===0)p.moveTo(x,y);else p.lineTo(x,y);
+   }
+   const hue=(260+b*8+depth*28+t*.018)%360;
+   glowStroke(p,`hsla(${hue},100%,70%,.7)`,.7+energy*1.1,8+energy*12,.28);
+  }
+ }
+ ctx.restore();
+}
+function drawRings(t,bass,cx,cy,base){
+ ctx.save();ctx.translate(cx,cy);ctx.globalCompositeOperation='screen';
+ for(let k=0;k<4;k++){
+  ctx.save();ctx.rotate(t*(k%2?-.00013:.0001)*(k+1));
+  ctx.scale(1,.48+k*.12);
+  const r=base*(1.03+k*.19);
+  const p=new Path2D();p.arc(0,0,r,0,TAU);
+  const hue=(190+k*48+t*.014)%360;
+  glowStroke(p,`hsla(${hue},100%,65%,.8)`,1.1+k*.25,10+bass*22,.42);
+  ctx.restore();
+ }
+ ctx.restore();
+}
+function drawSpectrum(t,cx,cy,base,bass,treble){
+ const bars=180;
+ for(let i=0;i<bars;i++){
+  const a=i/bars*TAU-t*.000025;
+  const bin=Math.floor(Math.pow(i/bars,.72)*(data?data.length-1:1));
+  const raw=data?data[bin]/255:0;
+  const idle=.035+.025*Math.sin(t*.0018+i*.14);
+  const amp=playing?raw:idle;
+  const len=5+amp*Math.min(W,H)*(.18+bass*.05);
+  const inner=base*1.12,outer=inner+len;
+  const hue=(i/bars*360+t*.025+treble*45)%360;
+  ctx.beginPath();
+  ctx.moveTo(cx+Math.cos(a)*inner,cy+Math.sin(a)*inner);
+  ctx.lineTo(cx+Math.cos(a)*outer,cy+Math.sin(a)*outer);
+  ctx.strokeStyle=`hsla(${hue},100%,${60+amp*22}%,${.72+amp*.25})`;
+  ctx.lineWidth=1.7+amp*2.7;ctx.lineCap='round';
+  ctx.shadowColor=`hsl(${hue},100%,65%)`;ctx.shadowBlur=amp*12;ctx.stroke();
+ }
+ ctx.shadowBlur=0;
+}
+function drawPrism(t,pulse,base,cx,cy){
+ const r=base*(.73+pulse*.16),rot=t*.00018;
+ ctx.save();ctx.translate(cx,cy);ctx.rotate(rot);ctx.globalCompositeOperation='screen';
+ const g=ctx.createRadialGradient(-r*.2,-r*.25,2,0,0,r);
+ g.addColorStop(0,'rgba(255,255,255,.95)');g.addColorStop(.18,'rgba(104,245,255,.8)');
+ g.addColorStop(.48,'rgba(145,55,255,.34)');g.addColorStop(1,'rgba(10,3,35,.05)');
+ ctx.beginPath();ctx.arc(0,0,r,0,TAU);ctx.fillStyle=g;ctx.shadowColor='#8d42ff';ctx.shadowBlur=35+pulse*70;ctx.fill();ctx.shadowBlur=0;
+ const sides=3;
+ for(let layer=0;layer<3;layer++){
+  const rr=r*(.72+layer*.16),p=new Path2D();
+  for(let i=0;i<=sides;i++){
+   const a=-Math.PI/2+i*TAU/sides;
+   const x=Math.cos(a)*rr,y=Math.sin(a)*rr;
+   if(i===0)p.moveTo(x,y);else p.lineTo(x,y);
+  }
+  const hue=(185+layer*60+t*.025)%360;
+  glowStroke(p,`hsla(${hue},100%,78%,.9)`,1.3,15+pulse*20,.85);
+ }
+ ctx.restore();
+}
+function draw(t){
+ requestAnimationFrame(draw);
+ if(analyser)analyser.getByteFrequencyData(data);
+ const bass=level(0,12),mid=level(12,100),treble=level(100,360);
+ const cx=W/2,cy=H*.53,base=Math.min(W,H)*.19,scale=Math.min(W,H)*.48;
+ ctx.clearRect(0,0,W,H);
+ const bg=ctx.createRadialGradient(cx,cy,base*.1,cx,cy,Math.max(W,H)*.78);
+ bg.addColorStop(0,'#21103c');bg.addColorStop(.35,'#100821');bg.addColorStop(.72,'#070313');bg.addColorStop(1,'#010107');
+ ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+ // Animated cosmic dust and star points
+ for(let i=0;i<100;i++){
+  const x=(i*173.7+Math.sin(t*.00012+i)*18+W)%W;
+  const y=(i*97.3+t*.004*(i%3+1))%H;
+  const tw=.25+.75*(.5+.5*Math.sin(t*.001+i*2));
+  ctx.fillStyle=`rgba(${150+Math.floor(tw*100)},${150+Math.floor(tw*80)},255,${tw*.65})`;
+  ctx.beginPath();ctx.arc(x,y,(i%7===0?1.5:0.8)+tw*.5,0,TAU);ctx.fill();
+ }
+ // Nebula, web and energy rings
+ drawNebula(t,bass,mid,treble,cx,cy,scale);
+ drawFractalWeb(t,bass+mid,cx,cy,scale);
+ drawRings(t,bass,cx,cy,base);
+ // Outer audio spectrum
+ drawSpectrum(t,cx,cy,base,bass,treble);
+ // Colour waves orbiting the prism
+ ctx.save();ctx.translate(cx,cy);ctx.globalCompositeOperation='screen';
+ for(let j=0;j<3;j++){
+  ctx.save();ctx.rotate(t*(j%2?-.00022:.00016)*(j+1));
+  ctx.beginPath();ctx.ellipse(0,0,base*(1.15+j*.22),base*(.43+j*.08),0,0,TAU);
+  ctx.strokeStyle=`hsla(${190+j*70+t*.02},100%,65%,.68)`;ctx.lineWidth=1.5+j*.5;
+  ctx.shadowColor=ctx.strokeStyle;ctx.shadowBlur=16+bass*22;ctx.stroke();ctx.restore();
+ }
+ ctx.restore();
+ const pulse=playing?Math.min(1,bass*.9+mid*.15):.08+.035*Math.sin(t*.002);
+ drawPrism(t,pulse,base,cx,cy);
+ // Bright centre sparkle
+ const flare=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.48);
+ flare.addColorStop(0,`rgba(255,255,255,${.5+pulse*.35})`);
+ flare.addColorStop(.12,'rgba(95,240,255,.22)');flare.addColorStop(1,'rgba(120,40,255,0)');
+ ctx.fillStyle=flare;ctx.beginPath();ctx.arc(cx,cy,base*.48,0,TAU);ctx.fill();
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
